@@ -57,6 +57,12 @@ def geradorPW(Vel_idx, Rho_idx, Paux, Waux, xi, fonte, w0, ni, nt, Nx_idx, n_sen
         
         Pteo = np.zeros((n_sens, nt))
         Wteo = np.zeros((n_sens, nt))
+
+        #o passo j so usa o passo j-1: guarda apenas dois vetores de tamanho ni em vez da grade (ni, nt)
+        P_ant = np.zeros(ni)
+        W_ant = np.zeros(ni)
+        P_nov = np.zeros(ni)
+        W_nov = np.zeros(ni)
         
         for m in range(n_sens):
             Zm = np.zeros(ni)
@@ -68,29 +74,35 @@ def geradorPW(Vel_idx, Rho_idx, Paux, Waux, xi, fonte, w0, ni, nt, Nx_idx, n_sen
                 else:
                     Zm[i] = Zm[i-1] if i > 0 else (preal[i] * creal[i])
             
-            P = np.zeros((ni, nt))
-            W = np.zeros((ni, nt))
+            P_ant[:] = 0.0
+            W_ant[:] = 0.0
             
             for j in range(1, nt):
+                P_nov[:] = 0.0
+                W_nov[:] = 0.0
+
                 if (0 + j) % 2 == 0:
-                    P[0, j] = fonte[j]
-                    U = Zm[0] * W[1, j-1] - P[1, j-1]
-                    W[0, j] = (P[0, j] + U) / Zm[0]
+                    P_nov[0] = fonte[j]
+                    U = Zm[0] * W_ant[1] - P_ant[1]
+                    W_nov[0] = (P_nov[0] + U) / Zm[0]
                 
                 for i in range(1, ni - 1):
                     if (i + j) % 2 == 0:
-                        D = Zm[i-1] * W[i-1, j-1] + P[i-1, j-1]
-                        U = Zm[i] * W[i+1, j-1] - P[i+1, j-1]
-                        W[i, j] = (D + U) / (Zm[i-1] + Zm[i])
-                        P[i, j] = (Zm[i] * D - Zm[i-1] * U) / (Zm[i-1] + Zm[i])
+                        D = Zm[i-1] * W_ant[i-1] + P_ant[i-1]
+                        U = Zm[i] * W_ant[i+1] - P_ant[i+1]
+                        W_nov[i] = (D + U) / (Zm[i-1] + Zm[i])
+                        P_nov[i] = (Zm[i] * D - Zm[i-1] * U) / (Zm[i-1] + Zm[i])
                 
                 if (ni - 1 + j) % 2 == 0:
-                    D = Zm[ni-2] * W[ni-2, j-1] + P[ni-2, j-1]
-                    W[ni-1, j] = D / (2 * Zm[ni-2])
-                    P[ni-1, j] = D / 2.0
-            
-            Pteo[m, :] = P[0, :]
-            Wteo[m, :] = W[0, :]
+                    D = Zm[ni-2] * W_ant[ni-2] + P_ant[ni-2]
+                    W_nov[ni-1] = D / (2 * Zm[ni-2])
+                    P_nov[ni-1] = D / 2.0
+
+                #so a superficie e guardada no tempo; o passo atual vira o anterior
+                Pteo[m, j] = P_nov[0]
+                Wteo[m, j] = W_nov[0]
+                P_ant[:] = P_nov
+                W_ant[:] = W_nov
             
         for j in range(nt):
             Paux[col, :, j] = Pteo[:, j]

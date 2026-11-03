@@ -1,3 +1,4 @@
 *.segy filter=lfs diff=lfs merge=lfs -text
 *.npz filter=lfs diff=lfs merge=lfs -text
 CASE_2D/Marmousi/dados_marmousi_P_W_completos.npz filter=lfs diff=lfs merge=lfs -text
+CASE_2D/Marmousi/dados_marmousi_P_W_padrao.npz filter=lfs diff=lfs merge=lfs -text

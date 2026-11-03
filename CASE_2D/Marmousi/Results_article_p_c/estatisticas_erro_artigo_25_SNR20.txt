@@ -1,0 +1,5 @@
+Resultados da Inversão Sísmica - 25 tiro(s) | SNR: 20 dB
+-----------------------------------------------------------------
+VELOCIDADE -> Erro Médio: 3.83% | Mediana: 3.04% | Máximo: 45.73%
+DENSIDADE  -> Erro Médio: 6.01% | Mediana: 5.27% | Máximo: 38.46%
+IMPEDÂNCIA -> Erro Médio: 1.33%   | Mediana: 0.60% | Máximo: 76.38%

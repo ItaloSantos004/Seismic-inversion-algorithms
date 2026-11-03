@@ -6,38 +6,48 @@ from scipy.ndimage import gaussian_filter
 from multiprocessing import Pool, cpu_count
 import scipy.io as sio
 
+# Fração da região propagante usada (margem para longe do ângulo crítico, onde kz -> 0)
+FRAC_PROP = 0.95
+
+# Limites dos parâmetros: (rho_min, rho_max), (c_min, c_max)
+lim = [(900, 3000), (1000, 5100)]
+
 # Função para cada coluna
 def inversao(args):
     id, Pc, Wc, xi, w0, ni, nt2, n_sens = args
 
     print(f"Calculando coluna {id+1}")
     
-    xi2 = xi**2
-    lim = [(900, 6000), (1400, 4000)]
     rho_min, rho_max = lim[0]
     c_min, c_max = lim[1]
     
-    Z_min = rho_min * c_min
-    Z_max = rho_max * c_max
+    Z_min = rho_min * c_min                         # limite inferior de Z (layer peeling e Z0)
+    Z0_max = rho_max * c_max                        # limite superior de Z0 = rho*c
+    # Nos canais mantidos, Z = rho*c/sqrt(1-(xi*c/w0)^2) <= rho_max*c_max/sqrt(1-FRAC_PROP^2)
+    Z_max = Z0_max / np.sqrt(1 - FRAC_PROP**2)      # teto do Z por canal no layer peeling
+
+    # Canais propagantes para qualquer c admissível (ondas evanescentes ficam de fora)
+    prop = xi**2 < (FRAC_PROP * w0 / c_max)**2
+    canais = np.where(prop)[0]
+    xi2 = xi[prop]**2
     
-    vel_id = np.zeros(ni, dtype=np.float32)
-    rho_id = np.zeros(ni, dtype=np.float32)
-    Z0_id = np.zeros(ni, dtype=np.float32) # NOVO: Vetor para armazenar Z0 direto
-    Zrec = np.zeros((n_sens, ni), dtype=np.float32)
+    vel_id = np.zeros(ni)
+    rho_id = np.zeros(ni)
+    Z0_id = np.zeros(ni) # Vetor para armazenar Z0 direto
+    Zrec = np.zeros((len(canais), ni))
     
-    for m in range(n_sens):
-        Pinv = np.zeros((ni, nt2), dtype=np.float32)
-        Winv = np.zeros((ni, nt2), dtype=np.float32)
-        Zinv = np.zeros(ni, dtype=np.float32)
+    for k, m in enumerate(canais):
+        Pinv = np.zeros(nt2)
+        Winv = np.zeros(nt2)
+        Zinv = np.zeros(ni)
         
-        # Superfície
-        for j in range(0, nt2, 2):
-            if j + 2 < nt2:
-                Pinv[0, j] = Pc[m, j + 2]
-                Winv[0, j] = Wc[m, j + 2]
+        # Superfície (guarda só a camada atual: a recursão só usa a camada anterior)
+        j = np.arange(0, nt2 - 2, 2)
+        Pinv[j] = Pc[m, j + 2]
+        Winv[j] = Wc[m, j + 2]
                 
-        if Winv[0, 0] != 0 and np.isfinite(Winv[0, 0]):
-            Zinv[0] = Pinv[0, 0] / Winv[0, 0]
+        if Winv[0] != 0 and np.isfinite(Winv[0]):
+            Zinv[0] = Pinv[0] / Winv[0]
         else:
             Zinv[0] = Z_min
             
@@ -46,91 +56,63 @@ def inversao(args):
         # Recursão Layer-Peeling
         for i in range(1, ni):
             Zi = Zinv[i - 1]
-            if Zi == 0 or not np.isfinite(Zi):
-                Zi = Z_min
 
-            for j in range(i, nt2 - i, 2):
-                a = Winv[i-1, j-1] + Winv[i-1, j+1]
-                b = Winv[i-1, j-1] - Winv[i-1, j+1]
-                c_calc = Pinv[i-1, j-1] + Pinv[i-1, j+1]
-                d = Pinv[i-1, j-1] - Pinv[i-1, j+1]
-                
-                if np.isfinite(Zi) and Zi != 0:
-                    Winv[i, j] = 0.5 * (a + d / Zi)
-                    Pinv[i, j] = 0.5 * (Zi * b + c_calc)
+            j = np.arange(i, nt2 - i, 2)
+            a = Winv[j-1] + Winv[j+1]
+            b = Winv[j-1] - Winv[j+1]
+            c_calc = Pinv[j-1] + Pinv[j+1]
+            d = Pinv[j-1] - Pinv[j+1]
+
+            Winv_nov = np.zeros(nt2)
+            Pinv_nov = np.zeros(nt2)
+            Winv_nov[j] = 0.5 * (a + d / Zi)
+            Pinv_nov[j] = 0.5 * (Zi * b + c_calc)
+            Winv, Pinv = Winv_nov, Pinv_nov
                     
-            if Winv[i, i] != 0 and np.isfinite(Winv[i, i]):
-                Znovo = Pinv[i, i] / Winv[i, i]
+            if Winv[i] != 0 and np.isfinite(Winv[i]):
+                Znovo = Pinv[i] / Winv[i]
                 Zinv[i] = np.clip(Znovo, Z_min, Z_max) if np.isfinite(Znovo) else Zinv[i-1]
             else:
                 Zinv[i] = Zinv[i-1]
                 
-        for i in range(ni):
-            Zrec[m, i] = Zinv[i]
+        Zrec[k] = Zinv
             
-    # Otimizador Mínimos Quadrados Reparametrizado
+    # Otimizador Mínimos Quadrados Reparametrizado (Z0, c)
     chute_rho = (rho_min + rho_max) / 2.0 
     chute_c = (c_min + c_max) / 2.0
 
     for i in range(ni):
-        validos = np.abs(Zrec[:, i]) > 1e-5
+        Z_medido = Zrec[:, i]
         
-        if np.sum(validos) < 2:
+        # Normalização da escala para estabilidade numérica com ruído
+        escala_Z = np.median(Z_medido)
+
+        def residuos_reparam(p):
+            Z0, c_opt = p
+            kz = np.sqrt((w0 / c_opt)**2 - xi2)
+            return (Z_medido - (Z0 / c_opt) * w0 / kz) / escala_Z
+        
+        try:
+            res = least_squares(
+                residuos_reparam,
+                x0=[chute_rho * chute_c, chute_c],
+                method='trf',
+                bounds=([Z_min, c_min], [Z0_max, c_max]),
+                max_nfev=300
+            )
+            
+            # Desempacotando a resposta do otimizador
+            Z0_rec, crec = res.x
+            
+            # Recuperando a densidade a partir da impedância (a caixa em Z0 não limita rho)
+            prec = np.clip(Z0_rec / crec, rho_min, rho_max)
+
+        except Exception:
+            # mantém a solução da camada anterior
             prec = chute_rho
             crec = chute_c
             Z0_rec = prec * crec
-        else:
-            Z_medido = Zrec[validos, i]
-            xi3 = xi2[validos]
-            
-            # Normalização da escala para estabilidade numérica com ruído
-            escala_Z = np.median(np.abs(Z_medido))
-            if not np.isfinite(escala_Z) or escala_Z < 1e-12:
-                escala_Z = 1.0
 
-            # Definindo limites para Impedância
-            Z0_min = rho_min * c_min
-            Z0_max = rho_max * c_max
-            chute_Z0 = chute_rho * chute_c
-
-            def residuos_reparam(p):
-                Z0, c_opt = p
-                rho_virtual = Z0 / c_opt
-                kz2 = np.maximum((w0 / c_opt)**2 - xi3, 1e-10)
-                kz = np.sqrt(kz2)
-                Z_teo = (rho_virtual * w0) / kz
-                if not np.all(np.isfinite(Z_teo)):
-                    Z_teo = np.nan_to_num(Z_teo, nan=0.0, posinf=Z_max, neginf=-Z_max)
-                return (Z_medido - Z_teo) / escala_Z
-            
-            try:
-                res = least_squares(
-                    residuos_reparam,
-                    x0=[np.clip(chute_Z0, Z0_min, Z0_max), np.clip(chute_c, c_min, c_max)],
-                    method='trf',
-                    bounds=([Z0_min, c_min], [Z0_max, c_max]),
-                    max_nfev=300
-                )
-                
-                # Desempacotando a resposta do otimizador
-                Z0_rec = res.x[0]
-                crec = res.x[1]
-                
-                # Recuperando a densidade a partir da impedância
-                prec = Z0_rec / crec
-                
-                if not np.isfinite(prec) or not np.isfinite(crec):
-                    raise RuntimeError("Solução inválida")
-
-            except Exception:
-                prec = chute_rho
-                crec = chute_c
-                Z0_rec = prec * crec
-
-        prec = np.clip(prec, rho_min, rho_max)
-        crec = np.clip(crec, c_min, c_max)
-        Z0_rec = np.clip(Z0_rec, Z_min, Z_max)
-        
         chute_rho = prec
         chute_c = crec
         
@@ -144,7 +126,7 @@ def inversao(args):
 if __name__ == '__main__':
     # Carregando os dados sinteticos
     print("Carregando dados PW")
-    dados = np.load('dados_marmousi_P_W_completos.npz')
+    dados = np.load('dados_marmousi_P_W_padrao.npz')
     P_real = dados['P_real']
     W_real = dados['W_real']
     
@@ -153,16 +135,20 @@ if __name__ == '__main__':
     nt2 = nt 
     dx = 50.0
     w0 = 2 * np.pi * 50
-    xi = (2 * np.pi / (n_sens * dx)) * np.arange(-(n_sens//2), (n_sens//2) + 1, dtype=np.float32)
+    xi = (2 * np.pi / (n_sens * dx)) * np.arange(-(n_sens//2), (n_sens//2) + 1)
+
+    n_prop = int(np.sum(xi**2 < (FRAC_PROP * w0 / lim[1][1])**2))
+    print(f"Canais propagantes (sem evanescentes): {n_prop} de {n_sens}")
+    assert n_prop >= 2, "canais propagantes insuficientes para separar rho e c"
 
     # Injetando ruído
     SNR_dB = 20
-    N_tiros = 25
+    N_tiros = 10
     fator_ruido = 10.0 ** (-SNR_dB / 20.0)
 
-    Vel_acumulada = np.zeros((ni, Nx_idx), dtype=np.float32)
-    Rho_acumulada = np.zeros((ni, Nx_idx), dtype=np.float32)
-    Z0_acumulada = np.zeros((ni, Nx_idx), dtype=np.float32) # NOVO: Acumulador de Z0
+    Vel_acumulada = np.zeros((ni, Nx_idx))
+    Rho_acumulada = np.zeros((ni, Nx_idx))
+    Z0_acumulada = np.zeros((ni, Nx_idx)) # NOVO: Acumulador de Z0
 
     num_nucleos = cpu_count()
     print(f"Usando {num_nucleos} núcleos. Iniciando loop de tiros com SNR = {SNR_dB} dB")
@@ -171,23 +157,23 @@ if __name__ == '__main__':
         for tiro in range(1, N_tiros + 1):
             print(f"Loop: {tiro}/{N_tiros}")
             
-            P_noisy = np.zeros_like(P_real, dtype=np.float32)
-            W_noisy = np.zeros_like(W_real, dtype=np.float32)
+            P_noisy = np.zeros_like(P_real)
+            W_noisy = np.zeros_like(W_real)
             
             # Injeção de ruído em cada coluna
             for col in range(Nx_idx):
                 rms_P = np.sqrt(np.mean(P_real[col]**2))
                 rms_W = np.sqrt(np.mean(W_real[col]**2))
                 
-                ruido_P = np.random.randn(*P_real[col].shape).astype(np.float32)
-                ruido_W = np.random.randn(*W_real[col].shape).astype(np.float32)
+                ruido_P = np.random.randn(*P_real[col].shape)
+                ruido_W = np.random.randn(*W_real[col].shape)
                 
                 P_noisy[col] = P_real[col] + (fator_ruido * rms_P) * ruido_P
                 W_noisy[col] = W_real[col] + (fator_ruido * rms_W) * ruido_W
 
             # Transformada de Fourier
-            P_canal = np.zeros_like(P_noisy, dtype=np.float32)
-            W_canal = np.zeros_like(W_noisy, dtype=np.float32)
+            P_canal = np.zeros_like(P_noisy)
+            W_canal = np.zeros_like(W_noisy)
             
             for id in range(Nx_idx):
                 for j in range(nt):
@@ -213,13 +199,13 @@ if __name__ == '__main__':
 
     print("Carregando dados originais")
     dados_marmousi = sio.loadmat('marmousi_matrizes.mat')
-    vm = np.array(dados_marmousi['Vp'], dtype=np.float32)[:ni, :]
-    rhom = np.array(dados_marmousi['Rho'], dtype=np.float32)[:ni, :]
+    vm = np.array(dados_marmousi['Vp'])[:ni, :]
+    rhom = np.array(dados_marmousi['Rho'])[:ni, :]
 
     print("Suavizando")
     sig = 3.0
-    vm_suav = gaussian_filter(vm, sigma=sig).astype(np.float32)
-    rhom_suav = gaussian_filter(rhom, sigma=sig).astype(np.float32)
+    vm_suav = gaussian_filter(vm, sigma=sig)
+    rhom_suav = gaussian_filter(rhom, sigma=sig)
 
     dxm = 1.25
     nxm = vm.shape[1]
@@ -228,9 +214,9 @@ if __name__ == '__main__':
     xinv  = np.arange(Nx_idx) * dx 
     xm = np.arange(nxm) * dxm
 
-    vint = np.zeros((ni, nxm), dtype=np.float32) 
-    rhoint = np.zeros((ni, nxm), dtype=np.float32)
-    Zint = np.zeros((ni, nxm), dtype=np.float32) # NOVO: Matriz para Z interpolada
+    vint = np.zeros((ni, nxm)) 
+    rhoint = np.zeros((ni, nxm))
+    Zint = np.zeros((ni, nxm)) # NOVO: Matriz para Z interpolada
 
     for i in range(ni):
         int_v = interp1d(xinv, Vel_rec[i, :], kind='cubic', fill_value='extrapolate')
@@ -256,10 +242,10 @@ if __name__ == '__main__':
     abs_erro_Z = np.abs(Zint - Zm_suav)
     rel_erro_Z = (abs_erro_Z / np.maximum(Zm_suav, 1e-10)) * 100
 
-    # Cálculo do Erro Médio, Mediana e Máximo
-    mean_erro_v, median_erro_v, max_erro_v = np.mean(rel_erro_v), np.median(rel_erro_v), np.max(rel_erro_v)
-    mean_erro_rho, median_erro_rho, max_erro_rho = np.mean(rel_erro_rho), np.median(rel_erro_rho), np.max(rel_erro_rho)
-    mean_erro_Z, median_erro_Z, max_erro_Z = np.mean(rel_erro_Z), np.median(rel_erro_Z), np.max(rel_erro_Z)
+    # Cálculo do Erro Médio, Mediana e Máximo (sem a última camada, que não é recuperável)
+    mean_erro_v, median_erro_v, max_erro_v = np.mean(rel_erro_v[:-1]), np.median(rel_erro_v[:-1]), np.max(rel_erro_v[:-1])
+    mean_erro_rho, median_erro_rho, max_erro_rho = np.mean(rel_erro_rho[:-1]), np.median(rel_erro_rho[:-1]), np.max(rel_erro_rho[:-1])
+    mean_erro_Z, median_erro_Z, max_erro_Z = np.mean(rel_erro_Z[:-1]), np.median(rel_erro_Z[:-1]), np.max(rel_erro_Z[:-1])
 
     print("-" * 65)
     print(f"VELOCIDADE -> Médio: {mean_erro_v:.2f}% | Mediana: {median_erro_v:.2f}% | Máximo: {max_erro_v:.2f}%")

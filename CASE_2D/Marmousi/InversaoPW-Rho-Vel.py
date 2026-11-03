@@ -1,7 +1,16 @@
 import numpy as np
 import matplotlib.pyplot as plt
-from scipy.optimize import minimize
+from scipy.optimize import least_squares
+from scipy.interpolate import interp1d
+from scipy.ndimage import gaussian_filter
 from multiprocessing import Pool, cpu_count
+import scipy.io as sio
+
+#fracao da regiao propagante usada (margem para longe do angulo critico, onde kz -> 0)
+FRAC_PROP = 0.95
+
+#limites dos parametros: (rho_min, rho_max), (c_min, c_max)
+lim = [(900, 3000), (1000, 5100)]
 
 #inverte cada coluna
 def inversao(args):
@@ -10,98 +19,91 @@ def inversao(args):
     
     print(f"Calculando coluna {id+1}") 
     
-    xi2 = xi**2
-    lim = [(900, 6000), (1400, 4000)]
+    rho_min, rho_max = lim[0]
+    c_min, c_max = lim[1]
+    Z_min = rho_min * c_min
+    #nos canais mantidos, Z = rho*c/sqrt(1-(xi*c/w0)^2) <= rho_max*c_max/sqrt(1-FRAC_PROP^2)
+    Z_max = rho_max * c_max / np.sqrt(1 - FRAC_PROP**2)
+
+    #canais propagantes para qualquer c admissivel (ondas evanescentes ficam de fora)
+    prop = xi**2 < (FRAC_PROP * w0 / c_max)**2
+    canais = np.where(prop)[0]
+    xi2 = xi[prop]**2
     
     vel_id = np.zeros(ni)
     rho_id = np.zeros(ni)
-    Zrec = np.zeros((n_sens, ni))
+    Zrec = np.zeros((len(canais), ni))
     
-    for m in range(n_sens):
-        Pinv = np.zeros((ni, nt2))
-        Winv = np.zeros((ni, nt2))
+    for k, m in enumerate(canais):
+        Pinv = np.zeros(nt2)
+        Winv = np.zeros(nt2)
         Zinv = np.zeros(ni)
         
-        #superficie
-        for j in range(0, nt2, 2):
-            if j + 2 < nt2:
-                Pinv[0, j] = Pc[m, j + 2]
-                Winv[0, j] = Wc[m, j + 2]
+        #superficie (guarda so a camada atual: a recursao so usa a camada anterior)
+        j = np.arange(0, nt2 - 2, 2)
+        Pinv[j] = Pc[m, j + 2]
+        Winv[j] = Wc[m, j + 2]
                 
-        if Winv[0, 0] != 0:
-            Zinv[0] = Pinv[0, 0] / Winv[0, 0]
+        if Winv[0] != 0 and np.isfinite(Winv[0]):
+            Zinv[0] = Pinv[0] / Winv[0]
         else:
-            Zinv[0] = 1.0
+            Zinv[0] = Z_min
+            
+        Zinv[0] = np.clip(Zinv[0], Z_min, Z_max)
             
         #recursao layer-peeling
         for i in range(1, ni):
-            for j in range(i, nt2 - i, 2):
-                a = Winv[i-1, j-1] + Winv[i-1, j+1]
-                b = Winv[i-1, j-1] - Winv[i-1, j+1]
-                c = Pinv[i-1, j-1] + Pinv[i-1, j+1]
-                d = Pinv[i-1, j-1] - Pinv[i-1, j+1]
-                
-                if Zinv[i-1] != 0:
-                    Winv[i, j] = 0.5 * (a + d / Zinv[i-1])
-                    Pinv[i, j] = 0.5 * (Zinv[i-1] * b + c)
+            Zi = Zinv[i - 1]
+
+            j = np.arange(i, nt2 - i, 2)
+            a = Winv[j-1] + Winv[j+1]
+            b = Winv[j-1] - Winv[j+1]
+            c = Pinv[j-1] + Pinv[j+1]
+            d = Pinv[j-1] - Pinv[j+1]
+
+            Winv_nov = np.zeros(nt2)
+            Pinv_nov = np.zeros(nt2)
+            Winv_nov[j] = 0.5 * (a + d / Zi)
+            Pinv_nov[j] = 0.5 * (Zi * b + c)
+            Winv, Pinv = Winv_nov, Pinv_nov
                     
-            if Winv[i, i] != 0:
-                Zinv[i] = Pinv[i, i] / Winv[i, i]
+            if Winv[i] != 0 and np.isfinite(Winv[i]):
+                Znovo = Pinv[i] / Winv[i]
+                Zinv[i] = np.clip(Znovo, Z_min, Z_max) if np.isfinite(Znovo) else Zinv[i-1]
             else:
                 Zinv[i] = Zinv[i-1]
                 
-        for i in range(ni):
-            Zrec[m, i] = Zinv[i]
+        Zrec[k] = Zinv
             
-    #Otimizador para separar velocidade e densidade
+    #Otimizador de minimos quadrados (TRF) para separar velocidade e densidade
     chute_rho = 1000.0 #chute inicial
     chute_c = 1500.0
 
     for i in range(ni):
-        validos = np.abs(Zrec[:, i]) > 1e-5
+        Z_medido = Zrec[:, i]
         
-        if np.sum(validos) < 2:
-            prec = chute_rho
-            crec = chute_c
-        else:
-            Z_medido = Zrec[validos, i]
-            xi3 = xi2[validos]
-            
-            def min(p):
-                rho, c = p
-                kz = np.maximum((w0 / c)**2 - xi3, 1e-10)
-                Z_teo = (rho * w0) / np.sqrt(kz)
-                return np.sum(np.abs(Z_medido - Z_teo)**2)
-            
-            try:
-                res = minimize(min, [chute_rho, chute_c], method='SLSQP', bounds=lim)
-                if not res.success:
-                    raise RuntimeError("SLSQP não convergiu")
-                prec = res.x[0]
-                crec = res.x[1]
-                
-            except:
-                def min2(p):
-                    rho, c = p
-                    pen = 0.0 # penalidade
-                    if rho < lim[0][0]: pen += 1e10
-                    if rho > lim[0][1]: pen += 1e10
-                    if c < lim[1][0]: pen += 1e10
-                    if c > lim[1][1]: pen += 1e10
-                    
-                    kz = np.maximum((w0 / c)**2 - xi3, 1e-10)
-                    Z_teo = (rho * w0) / np.sqrt(kz)
-                    return np.sum(np.abs(Z_medido - Z_teo)**2) + pen
-                
-                op = {'maxiter': 1000, 'maxfev': 1000}
-                res2 = minimize(min2, [chute_rho, chute_c], method='Nelder-Mead', options=op)
-                prec = res2.x[0]
-                crec = res2.x[1]
+        #normaliza o residuo para estabilidade numerica
+        escala_Z = np.median(Z_medido)
+
+        def residuos(p):
+            rho, c = p
+            kz = np.sqrt((w0 / c)**2 - xi2)
+            return (Z_medido - rho * w0 / kz) / escala_Z
         
-        chute_rho = prec
-        chute_c = crec
-        vel_id[i] = crec
-        rho_id[i] = prec 
+        try:
+            res = least_squares(
+                residuos,
+                x0=[chute_rho, chute_c],
+                method='trf',
+                bounds=([rho_min, c_min], [rho_max, c_max]),
+                max_nfev=300
+            )
+            chute_rho, chute_c = res.x
+        except Exception:
+            pass #mantem a solucao da camada anterior
+
+        vel_id[i] = chute_c
+        rho_id[i] = chute_rho
 
     return id, vel_id, rho_id 
 
@@ -120,6 +122,10 @@ if __name__ == '__main__':
     dx = 50.0
     w0 = 2 * np.pi * 50
     xi = (2 * np.pi / (n_sens * dx)) * np.arange(-(n_sens//2), (n_sens//2) + 1)
+
+    n_prop = int(np.sum(xi**2 < (FRAC_PROP * w0 / lim[1][1])**2))
+    print(f"Canais propagantes (sem evanescentes): {n_prop} de {n_sens}")
+    assert n_prop >= 2, "canais propagantes insuficientes para separar rho e c"
 
     print("Inicio - fazendo transformada de fourier")
 
@@ -159,44 +165,73 @@ if __name__ == '__main__':
     np.savez('matrizes_inversao_padrao.npz', Vel_rec=Vel_rec, Rho_rec=Rho_rec)
     print("Matrizes Salvas")
 
-    #visualização velocidade
-    fig_vel, axes_vel = plt.subplots(2, 1, figsize=(12, 8))
+    print("Carregando dados originais")
+    dados_marmousi = sio.loadmat('marmousi_matrizes.mat')
+    vm = np.array(dados_marmousi['Vp'])[:ni, :]
+    rhom = np.array(dados_marmousi['Rho'])[:ni, :]
 
-    min_vel, max_vel = np.min(Vel_idx), np.max(Vel_idx)
+    print("Suavizando")
+    sig = 3.0
+    vm_suav = gaussian_filter(vm, sigma=sig)
+    rhom_suav = gaussian_filter(rhom, sigma=sig)
 
-    im1 = axes_vel[0].imshow(Vel_idx, aspect='auto', cmap='jet', vmin=min_vel, vmax=max_vel)
-    axes_vel[0].set_title('Marmousi Real - Velocidade', fontweight='bold')
-    axes_vel[0].set_ylabel('Profundidade')
-    fig_vel.colorbar(im1, ax=axes_vel[0], label='Velocidade (m/s)')
+    dxm = 1.25
+    nxm = vm.shape[1]
 
-    im2 = axes_vel[1].imshow(Vel_rec, aspect='auto', cmap='jet', vmin=min_vel, vmax=max_vel)
-    axes_vel[1].set_title('Marmousi Reconstruído - Velocidade', fontweight='bold')
-    axes_vel[1].set_xlabel('Colunas (X)')
-    axes_vel[1].set_ylabel('Profundidade')
-    fig_vel.colorbar(im2, ax=axes_vel[1], label='Velocidade (m/s)')
+    print("Interpolando matrizes invertidas")
+    xinv  = np.arange(Nx_idx) * dx 
+    xm = np.arange(nxm) * dxm
 
-    fig_vel.tight_layout()
-    fig_vel.savefig('marmousi_inversao_velocidade.png', dpi=300)
-    print("Imagem de Velocidade Salva")
-    plt.close(fig_vel)
+    vint = np.zeros((ni, nxm)) 
+    rhoint = np.zeros((ni, nxm))
 
-    #visualização densidade
-    fig_rho, axes_rho = plt.subplots(2, 1, figsize=(12, 8))
+    for i in range(ni):
+        int_v = interp1d(xinv, Vel_rec[i, :], kind='cubic', fill_value='extrapolate')
+        vint[i, :] = int_v(xm)
+        
+        int_rho = interp1d(xinv, Rho_rec[i, :], kind='cubic', fill_value='extrapolate')
+        rhoint[i, :] = int_rho(xm)
 
-    min_rho, max_rho = np.min(Rho_idx), np.max(Rho_idx)
+    #impedancia (referencia suavizada e reconstruida)
+    Zm_suav = rhom_suav * vm_suav
+    Zint = rhoint * vint
 
-    im3 = axes_rho[0].imshow(Rho_idx, aspect='auto', cmap='viridis', vmin=min_rho, vmax=max_rho)
-    axes_rho[0].set_title('Marmousi Real - Densidade', fontweight='bold')
-    axes_rho[0].set_ylabel('Profundidade')
-    fig_rho.colorbar(im3, ax=axes_rho[0], label='Densidade (kg/m³)')
+    xkm1 = xm[0] / 1000
+    xkm2 = xm[-1] / 1000
+    zkm = (ni * dxm) / 1000
+    eixo = [xkm1, xkm2, zkm, 0] 
 
-    im4 = axes_rho[1].imshow(Rho_rec, aspect='auto', cmap='viridis', vmin=min_rho, vmax=max_rho)
-    axes_rho[1].set_title('Marmousi Reconstruído - Densidade', fontweight='bold')
-    axes_rho[1].set_xlabel('Colunas (X)')
-    axes_rho[1].set_ylabel('Profundidade')
-    fig_rho.colorbar(im4, ax=axes_rho[1], label='Densidade (kg/m³)')
+    # Figuras para o artigo (PDF vetorial, apenas a imagem reconstruída)
+    plt.rcParams.update({
+        'font.family': 'serif',
+        'font.size': 11,
+        'axes.labelsize': 12,
+        'axes.titlesize': 13,
+        'pdf.fonttype': 42,   # fontes embutidas (TrueType), editáveis na revista
+    })
 
-    fig_rho.tight_layout()
-    fig_rho.savefig('marmousi_inversao_densidade.png', dpi=300)
-    print("Imagem de Densidade Salva")
-    plt.close(fig_rho)
+    def plota(img, titulo, rotulo_cb, cmap, vmin, vmax, nome_arquivo):
+        fig, ax = plt.subplots(figsize=(8, 3.8))
+        im = ax.imshow(img, aspect='auto', cmap=cmap, vmin=vmin, vmax=vmax, extent=eixo)
+        ax.set_title(titulo, fontweight='bold')
+        ax.set_xlabel('Horizontal distance (km)')
+        ax.set_ylabel('Depth (km)')
+        fig.colorbar(im, ax=ax, label=rotulo_cb, pad=0.02)
+        fig.tight_layout()
+        fig.savefig(nome_arquivo, format='pdf', dpi=300, bbox_inches='tight')
+        plt.close(fig)
+
+    # Escala de cores fixada pelo modelo de referência (suavizado), igual aos códigos com ruído
+    print("Gerando Imagem - Velocidade")
+    plota(vint, 'Reconstructed Velocity (Noise-free)', 'Velocity (m/s)', 'jet',
+          np.min(vm_suav), np.max(vm_suav), 'artigo_marmousi_velocidade_sem_ruido.pdf')
+
+    print("Gerando Imagem - Densidade")
+    plota(rhoint, 'Reconstructed Density (Noise-free)', r'Density (kg/m$^3$)', 'viridis',
+          np.min(rhom_suav), np.max(rhom_suav), 'artigo_marmousi_densidade_sem_ruido.pdf')
+
+    print("Gerando Imagem - Impedância")
+    plota(Zint, 'Reconstructed Impedance (Noise-free)', r'Impedance (kg m$^{-2}$ s$^{-1}$)', 'magma',
+          np.min(Zm_suav), np.max(Zm_suav), 'artigo_marmousi_impedancia_sem_ruido.pdf')
+
+    print("Pronto!")
