@@ -1,0 +1,10 @@
+Dados: dados_gladwell_sens.npz   SNR: 20 dB   tiros (media): 1
+Erro relativo (%) = 100*|reconstruido - verdadeiro|/verdadeiro
+
+grandeza                                                   medio     mediano      maximo
+velocity [perfis]                                            7.6       5.711       50.26
+velocity [grade completa, interpolado]                     7.137       5.341       50.26
+density [perfis]                                            8.77       6.465       68.42
+density [grade completa, interpolado]                      8.256       6.111       69.91
+impedance [perfis]                                         1.123      0.7194       9.687
+impedance [grade completa, interpolado]                    1.247      0.7266        76.7

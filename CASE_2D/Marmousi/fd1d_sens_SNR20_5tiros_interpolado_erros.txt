@@ -1,0 +1,11 @@
+Dados: fd1d_sens.npz   SNR: 20 dB   tiros (media): 5
+Erro relativo (%) = 100*|reconstruido - verdadeiro|/verdadeiro
+
+grandeza                                                   medio     mediano      maximo
+impedance (time domain)                                    2.226       1.194       29.61
+impedance [perfis]                                         8.524       3.601       161.7
+impedance [grade completa, interpolado]                    8.451       3.852       161.7
+velocity [perfis]                                          9.733       6.109       161.7
+velocity [grade completa, interpolado]                     9.493       6.109       163.4
+density [perfis]                                           9.624       7.025       194.4
+density [grade completa, interpolado]                      9.138       6.734       194.4
