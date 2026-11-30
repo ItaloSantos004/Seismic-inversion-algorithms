@@ -1,0 +1,3 @@
+bloco 8.0-11.0 km | 15 tiros | erro medio de Z do LP: 10.56%
+[14 Hz] J/J(0) ao longo do segmento: t=0: 1.0000  t=0.25: 0.9654  t=0.5: 0.9383  t=0.75: 0.8576  t=1: 0.7971 | J(FWI prec1_z_x8000-11000_modelo.npz)/J(0) = 0.7364
+[14 Hz] derivada direcional dJ/dt em t=0 (adjunto): -0.2566 (em unidades de J0)  | diferenca finita (J(t1)-J(0))/t1: -0.1383  | cosseno gradiente x direcao da verdade: -0.1211

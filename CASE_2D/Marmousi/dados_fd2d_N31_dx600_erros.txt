@@ -1,0 +1,13 @@
+Dados: dados_fd2d_N31_dx600.npz   canal k = 0   taper 35-50 Hz   reticulado 2.25 ms
+Erro relativo (%) = 100*|reconstruido - verdadeiro|/verdadeiro
+
+grandeza                                                   medio     mediano      maximo
+Z(tau) [rede de tempo]                                     6.597       3.871       92.57
+Z(tau) [suavizado]                                         3.791       2.369       68.31
+impedance [perfis]                                         8.274       5.129       124.2
+impedance [grade completa, interpolado]                    8.247        5.11       125.6
+impedance (smoothed, sigma_x = 0.6 km) [grade completa, vs suavizado]       5.378         3.2         117
+velocity [perfis]                                          7.188       4.426       81.71
+velocity [grade completa, interpolado]                     7.172       4.415       82.33
+density [perfis]                                           3.057       1.514       31.75
+density [grade completa, interpolado]                       3.05       1.511       31.75

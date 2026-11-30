@@ -1,0 +1,13 @@
+Dados: 01_dados_61x300_s400_fino.npz   canal k = 0   taper 35-50 Hz   reticulado 2.25 ms
+Erro relativo (%) = 100*|reconstruido - verdadeiro|/verdadeiro
+
+grandeza                                                   medio     mediano      maximo
+Z(tau) [rede de tempo]                                     6.246        3.48       103.9
+Z(tau) [suavizado]                                         3.963       2.296       103.6
+impedance [perfis]                                         8.109       4.696       112.5
+impedance [grade completa, interpolado]                    8.104       4.692         114
+impedance (smoothed, sigma_x = 0.4 km) [grade completa, vs suavizado]       5.783       3.459       113.8
+velocity [perfis]                                          6.971       4.046       80.31
+velocity [grade completa, interpolado]                     6.969       4.045       80.34
+density [perfis]                                           3.038       1.449       31.83
+density [grade completa, interpolado]                      3.035       1.448       31.85
