@@ -165,7 +165,7 @@ def um_perfil(args):
 
 LISTA = lambda nome, pad, tipo: [tipo(v) for v in os.environ.get(nome, pad).split(',') if v.strip()]
 
-N_LISTA = LISTA('N_LISTA', '11,21,31', int); DX_LISTA = LISTA('DX_LISTA', '50,100,150', float); SIG_LISTA = LISTA('SIG_LISTA', '200,400', float)
+N_LISTA = LISTA('N_LISTA', '121', int); DX_LISTA = LISTA('DX_LISTA', '50,100,150,300,600,1200', float); SIG_LISTA = LISTA('SIG_LISTA', '200,400,600,800', float)
 SPAN_MAX = float(os.environ.get('SPAN_MAX_KM', 18.0)) * 1000; PASTA = 'varredura'; SNAPS = int(os.environ.get('SNAPS', 0)); DRY = int(os.environ.get('DRY', 0))
 REF = [(31, 600.0, 600.0), (61, 300.0, 400.0)]      # geradas primeiro
 
