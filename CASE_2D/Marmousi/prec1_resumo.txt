@@ -1,1 +1,0 @@
-PARAM=z: erro medio de Z vs verdadeiro  inicial 10.56%  ->  final 9.92% | J/J0 por banda: 14 Hz: 0.871, 22 Hz: 0.849
