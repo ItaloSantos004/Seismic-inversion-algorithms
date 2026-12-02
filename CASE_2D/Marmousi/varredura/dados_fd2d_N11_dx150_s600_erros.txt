@@ -1,0 +1,8 @@
+Dados: varredura/dados_fd2d_N11_dx150_s600.npz   canal k = 0   taper 35-50 Hz   reticulado 2.25 ms
+Erro relativo (%) = 100*|reconstruido - verdadeiro|/verdadeiro
+
+grandeza                                                   medio     mediano      maximo
+Z(tau) [rede de tempo]                                     66.88       80.59       96.46
+Z(tau) [suavizado]                                         66.94       80.66       96.17
+impedance [perfis]                                         70.99       83.15       96.81
+impedance [grade completa, interpolado]                       71       83.16       96.82
